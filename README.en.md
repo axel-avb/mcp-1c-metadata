@@ -1,5 +1,7 @@
 # 1C Configuration MCP Server
 
+> 🌐 English | [Русский](README.md)
+
 An MCP server for navigating a 1C:Enterprise configuration exported to source
 code (XML metadata + BSL modules). Built for plugging LLM agents (Claude,
 Cursor, any MCP client) into the "internals" of a configuration: catalogs,
