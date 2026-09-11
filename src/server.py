@@ -159,15 +159,23 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
 
     @mcp.tool
     def list_objects(type: str = "") -> str:
-        """List configuration objects grouped by type, with element counts.
+        """List all configuration objects grouped by type, with element counts.
 
-        USE: when you need the full object tree or a whole category. For one
-        specific object use inspect_metadata_object instead (this returns every
-        object and can be huge — pass `type` to narrow, e.g. type="catalog").
+        ЧТО ДЕЛАЕТ: показывает дерево объектов (справочники, документы и т.д.)
+        и сколько элементов у каждого. НЕ показывает реквизиты — только имена.
+
+        КОГДА ВЫЗЫВАТЬ: когда нужно увидеть весь список объектов или одну
+        категорию. Для ОДНОГО конкретного объекта бери inspect_metadata_object
+        (этот тулз вернёт ВСЕ объекты — без `type` вывод огромный).
+
+        ПРИМЕР: list_objects(type="catalog") →
+            «Каталоги (catalog) — 2
+               • Справочник.Номенклатура [5 elem.]
+               • Справочник.ПрайсЛист [12 elem.]»
 
         Args:
-            type: object type to filter by, e.g. "catalog", "document".
-                  Empty = all types (large output, avoid unless necessary).
+            type: тип объектов, напр. "catalog", "document". Пусто = все типы
+                  (огромный вывод — избегай без необходимости).
         """
         objects = app.graph.objects(type or None)
         if not objects:
@@ -193,14 +201,20 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
     def get_object_elements(object_name: str, include_children: bool = True) -> str:
         """Show all elements (attributes, tabular sections, forms, commands) of ONE object.
 
-        USE: to see what fields/forms/commands an object has. `object_name`
-        accepts full Russian name (Справочник.Колледжи), short (Колледжи) or
-        English key (Catalog.Колледжи). NOT for searching "where is field X" —
-        use find_metadata_objects for that.
+        ЧТО ДЕЛАЕТ: перечисляет реквизиты, табличные части, формы и команды
+        одного объекта. Для реквизита показывает тип данных и ссылку.
+
+        КОГДА ВЫЗЫВАТЬ: когда знаешь объект и хочешь его состав. НЕ для поиска
+        «у какого объекта есть поле X» — для этого find_metadata_objects.
+
+        ПРИМЕР: get_object_elements(object_name="Справочник.Колледжи") →
+            «- attribute: ИНН [Строка(12)]
+             - tabular_section: Контакты
+             - form: ФормаСписка»
 
         Args:
-            object_name: object name (full/short/English all accepted).
-            include_children: also list nested elements (columns of a tabular part).
+            object_name: имя объекта (полное/короткое/англ. — всё принимается).
+            include_children: показывать вложенные элементы (колонки табличной части).
         """
         obj = app.graph.object_by_name(object_name)
         if obj is None:
@@ -313,14 +327,20 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                       kind: Literal["object", "element", "symbol"] | None = None) -> str:
         """Semantic search across the whole configuration (objects, elements, code).
 
-        USE: as the FIRST tool when the user asks a vague "where/what is ..." —
-        it finds things by meaning, no exact name needed. Do NOT scan source
-        files or list_objects to hunt for something: call this instead.
+        ЧТО ДЕЛАЕТ: ищет ПО СМЫСЛУ, без точного имени. Находит объекты,
+        реквизиты и процедуры, релевантные запросу.
+
+        КОГДА ВЫЗЫВАТЬ: ПЕРВЫМ инструментом при расплывчатом вопросе «где/что
+        такое X». НЕ сканируй файлы и НЕ дёргай list_objects чтобы что-то найти
+        — вызови это. Результат показывает имя + объект + счёт (релевантность).
+
+        ПРИМЕР: search_config(query="где хранится цена товара") →
+            «[0.87] element: Цена (объект: Справочник.Номенклатура)»
 
         Args:
-            query: natural-language question, e.g. "где хранится цена товара".
-            top_k: how many results to return (default 5).
-            kind: narrow results: "object" | "element" | "symbol".
+            query: вопрос на естественном языке, напр. "где хранится цена товара".
+            top_k: сколько результатов вернуть (по умолчанию 5).
+            kind: сузить: "object" (объекты) | "element" (реквизиты) | "symbol" (код).
         """
         return _search_config(query, top_k=top_k, kind=kind or "")
 
@@ -328,13 +348,17 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
     def search_bsl_code(query: str, top_k: int = 5) -> str:
         """Semantic search over BSL procedure/function bodies.
 
-        USE: "where is the logic that signs/sends/calculates X". Finds code by
-        what it does, not by exact name. Do NOT read module files to find code —
-        call this instead.
+        ЧТО ДЕЛАЕТ: ищет КОД по смыслу — «где реализовано подписание/отправка/
+        расчёт X». Возвращает процедуры/функции, чей код релевантен запросу.
+
+        КОГДА ВЫЗЫВАТЬ: когда надо найти реализацию по описанию поведения, а
+        не по имени. НЕ читай модули вручную — вызови это.
+
+        ПРИМЕР: search_bsl_code(query="отправка уведомления клиенту")
 
         Args:
-            query: phrase describing the behaviour, e.g. "отправка уведомления".
-            top_k: how many results (default 5).
+            query: фраза, описывающая что делает код, напр. "отправка уведомления".
+            top_k: сколько результатов (по умолчанию 5).
         """
         return _search_config(query, top_k=top_k, kind="symbol")
 
@@ -342,13 +366,18 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
     def get_symbol(name: str, object_name: str = "") -> str:
         """Show one BSL procedure/function: signature, visibility, module, body.
 
-        USE: after you already know the exact routine name (from search_bsl_code
-        or get_bsl_modules). If you only have a vague idea, use search_bsl_code.
+        ЧТО ДЕЛАЕТ: возвращает сигнатуру, модуль, строку, видимость и ПОЛНОЕ
+        тело конкретной процедуры/функции.
+
+        КОГДА ВЫЗЫВАТЬ: когда уже знаешь точное имя (из search_bsl_code или
+        get_bsl_modules). Если имени не знаешь — сначала search_bsl_code.
+
+        ПРИМЕР: get_symbol(name="ПриЗаписи", object_name="Справочник.Абитуриенты")
 
         Args:
-            name: exact procedure/function name.
-            object_name: optional, to pick the right overload when several
-                         objects define the same routine name.
+            name: точное имя процедуры/функции.
+            object_name: необязательно, чтобы выбрать нужную перегрузку, когда
+                         одно имя есть у нескольких объектов.
         """
         syms = app.graph.symbols_by_name(name)
         if object_name:
@@ -372,12 +401,16 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
     def get_callers(name: str, object_name: str = "") -> str:
         """List who calls the given procedure (inbound call-graph edges).
 
-        USE: impact analysis — "if I change X, who is affected". For a full
-        traversal use get_bsl_call_graph(mode="callers").
+        ЧТО ДЕЛАЕТ: показывает, какие процедуры вызывают данную.
+
+        КОГДА ВЫЗЫВАТЬ: анализ влияния — «если изменю X, кто затронут». Для
+        многоуровневого обхода бери get_bsl_call_graph(mode="callers").
+
+        ПРИМЕР: get_callers(name="РассчитатьСуммуРеализации")
 
         Args:
-            name: the callee procedure name.
-            object_name: optional disambiguation when multiple objects have it.
+            name: имя вызываемой процедуры.
+            object_name: необязательно, для уточнения перегрузки.
         """
         syms = app.graph.symbols_by_name(name)
         if object_name:
@@ -397,12 +430,16 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
     def get_callees(name: str, object_name: str = "") -> str:
         """List what the given procedure calls (outbound call-graph edges).
 
-        USE: to trace what a routine depends on. For a full traversal use
-        get_bsl_call_graph(mode="callees").
+        ЧТО ДЕЛАЕТ: показывает, какие процедуры данная вызывает.
+
+        КОГДА ВЫЗЫВАТЬ: проследить зависимости рутины. Для многоуровневого
+        обхода бери get_bsl_call_graph(mode="callees").
+
+        ПРИМЕР: get_callees(name="ПриЗаписи")
 
         Args:
-            name: the caller procedure name.
-            object_name: optional disambiguation when multiple objects have it.
+            name: имя вызывающей процедуры.
+            object_name: необязательно, для уточнения перегрузки.
         """
         syms = app.graph.symbols_by_name(name)
         if object_name:
@@ -423,12 +460,16 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                        direction: Literal["in", "out", "both"] = "both") -> str:
         """Show which objects this object references, and which reference it.
 
-        USE: to understand data-type links between objects ("what does the
-        attribute point to"). `object_name` accepts full/short/English name.
+        ЧТО ДЕЛАЕТ: показывает связи по типам данных между объектами — «на что
+        указывает реквизит, кто ссылается на этот объект».
+
+        КОГДА ВЫЗЫВАТЬ: понять типовые связи («куда ведёт ссылка реквизита»).
+
+        ПРИМЕР: get_references(object_name="Справочник.Колледжи", direction="both")
 
         Args:
-            object_name: object name (full/short/English).
-            direction: "in" (who references it) | "out" (what it references) | "both".
+            object_name: имя объекта (полное/короткое/англ.).
+            direction: "in" (кто ссылается) | "out" (на что ссылается) | "both".
         """
         obj = app.graph.object_by_name(object_name)
         if obj is None:
@@ -456,12 +497,14 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
     def reindex(full: bool = False) -> str:
         """Rebuild the index from the configuration sources in the background.
 
-        USE only when the index is stale or empty (e.g. graph_stats shows 0, or
-        search returns nothing after sources changed). Runs in a background
-        thread — poll reindex_status. Do NOT call on every request.
+        ЧТО ДЕЛАЕТ: пересобирает индекс в фоновом потоке.
+
+        КОГДА ВЫЗЫВАТЬ: ТОЛЬКО когда индекс пуст (graph_stats = 0) или устарел
+        (поиск ничего не находит после изменения исходников). НЕ вызывай на
+        каждый запрос. После вызова — опрашивай reindex_status.
 
         Args:
-            full: full rebuild; otherwise incremental (only changed files).
+            full: полный пересбор; иначе инкрементально (только изменённое).
         """
         if reindex_state.running:
             return "Reindex already in progress. Poll reindex_status for completion."
@@ -484,7 +527,12 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
 
     @mcp.tool
     def reindex_status() -> str:
-        """Show the status of the background reindex job."""
+        """Show the status of the background reindex job.
+
+        ЧТО ДЕЛАЕТ: показывает, идёт ли переиндексация (idle/running/done/failed).
+
+        КОГДА ВЫЗЫВАТЬ: после вызова reindex, чтобы узнать, завершилась ли она.
+        """
         s = reindex_state.snapshot()
         if s["status"] == "idle":
             return "No reindex has been run yet."
@@ -498,8 +546,10 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
     def graph_stats() -> str:
         """Show index statistics: node/edge counts by kind.
 
-        USE: to check the index is populated before searching. If it returns 0,
-        the index is empty and needs reindex.
+        ЧТО ДЕЛАЕТ: счётчики узлов/рёбер индекса по видам.
+
+        КОГДА ВЫЗЫВАТЬ: проверить, что индекс заполнен перед поиском. Если 0 —
+        индекс пуст, нужен reindex.
         """
         s = app.graph.stats()
         if not s:
@@ -527,18 +577,23 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                      limit: int = 0, offset: int = 0) -> str:
         """Inventory of the configuration.
 
-        USE mode="summary" to start any task (counts of everything). Use
-        mode="categories" for counts per type, mode="objects" for a filtered
-        object list. Do NOT use mode="objects" without limit/object_name on a
-        large config — it dumps everything.
+        ЧТО ДЕЛАЕТ: обзор инвентаря. mode="summary" — счётчики всего (объектов,
+        элементов, символов, категорий). mode="categories" — сколько объектов
+        каждого типа. mode="objects" — список объектов с фильтром.
+
+        КОГДА ВЫЗЫВАТЬ: mode="summary" для старта любой задачи. НЕ используй
+        mode="objects" без limit/object_name на большой конфе — выльет всё.
+
+        ПРИМЕР: get_metadata(mode="summary") →
+            «objects: 2975, elements: 22785, symbols: 24768, categories: 20»
 
         Args:
-            mode: summary (counts) | categories (by type) | objects (list).
-            category: optional object type filter.
-            object_name: name pattern for mode=objects.
-            object_match: matching mode (exact/starts_with/contains).
-            limit: page size (0 = all).
-            offset: page offset.
+            mode: summary (счётчики) | categories (по типам) | objects (список).
+            category: фильтр по типу объекта (для mode=objects).
+            object_name: паттерн имени (для mode=objects).
+            object_match: exact | starts_with | contains.
+            limit: размер страницы (0 = всё).
+            offset: смещение страницы.
         """
         if mode == "categories":
             counts = app.graph.object_counts()
@@ -593,13 +648,20 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                                       tabular_part: str = "") -> str:
         """Structure of one object grouped by section.
 
-        USE: to drill into a single object. Pick only the sections you need
-        (e.g. sections="attributes,forms") — "all" can be long.
+        ЧТО ДЕЛАЕТ: разрез одного объекта по секциям (реквизиты, табличные
+        части, формы, команды, ресурсы, измерения и т.д.).
+
+        КОГДА ВЫЗЫВАТЬ: когда нужно заглянуть в один объект. Выбирай только
+        нужные секции (напр. sections="attributes,forms") — "все" может быть
+        длинно.
+
+        ПРИМЕР: get_metadata_object_structure(object_ref="Справочник.Колледжи",
+                                              sections="attributes,forms")
 
         Args:
-            object_ref: object name (full/short/source_key).
-            sections: comma-separated section names; empty = all supported.
-            tabular_part: parent tabular-section name for tabular_attributes.
+            object_ref: имя объекта (полное/короткое/англ.).
+            sections: секции через запятую; пусто = все.
+            tabular_part: имя табличной части для секции tabular_attributes.
         """
         obj = _resolve_object(object_ref)
         if obj is None:
@@ -647,14 +709,18 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                                   container_ref: str = "") -> str:
         """Typed children of an object (attributes/resources/dimensions/...).
 
-        USE: to list elements of a specific type, e.g. "all attributes of
-        Справочник.Колледжи" or "columns of tabular part X". Returns name + data
-        type + reference for each.
+        ЧТО ДЕЛАЕТ: перечисляет элементы объекта конкретного типа. Для каждого
+        возвращает имя + тип данных + ссылку.
+
+        КОГДА ВЫЗЫВАТЬ: «все реквизиты объекта X» или «колонки табличной части Y».
+
+        ПРИМЕР: get_metadata_element_type(object_ref="Справочник.Колледжи",
+                                          element_type="attribute")
 
         Args:
-            object_ref: object name (full/short/source_key).
-            element_type: comma-separated element types to include.
-            container_ref: parent element for nested children (e.g. tabular part).
+            object_ref: имя объекта (полное/короткое/англ.).
+            element_type: типы через запятую (attribute, resource, dimension...).
+            container_ref: родительский элемент для вложенных (напр. табличная часть).
         """
         obj = _resolve_object(object_ref)
         if obj is None:
@@ -685,14 +751,19 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                              mode: Literal["resolve", "properties"] = "resolve") -> str:
         """Resolve a reference to a node card.
 
-        USE: when you have a name/id and want its full card (synonym, type,
-        comment, owner). mode="properties" adds raw props for debugging.
+        ЧТО ДЕЛАЕТ: по имени/id возвращает карточку узла (синоним, тип,
+        комментарий, владелец). mode="properties" добавляет сырые props.
+
+        КОГДА ВЫЗЫВАТЬ: когда есть имя/идентификатор и нужна полная карточка.
+
+        ПРИМЕР: get_metadata_details(ref_type="element", ref="Город",
+                                    owner_ref="Справочник.Колледжи")
 
         Args:
-            ref_type: node kind (object/element/symbol).
-            ref: the name to resolve.
-            owner_ref: owning object name (disambiguation).
-            mode: resolve (card) | properties (with raw props).
+            ref_type: тип узла (object/element/symbol).
+            ref: имя для разрешения.
+            owner_ref: имя объекта-владельца (для уточнения).
+            mode: resolve (карточка) | properties (с сырыми props).
         """
         node = None
         if ref_type == "object":
@@ -721,14 +792,18 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                                 sections: str = "") -> str:
         """Object dossier: counts + bounded lists by section.
 
-        USE: the single best tool when asked "tell me about object X" — returns
-        overview, structure, forms, BSL modules and usages in one call. Use this
-        instead of several separate get_object_elements/get_bsl_modules calls.
+        ЧТО ДЕЛАЕТ: «досье» объекта одним вызовом — счётчики, структура, формы,
+        BSL-модули и использование.
+
+        КОГДА ВЫЗЫВАТЬ: лучший инструмент для «расскажи про объект X». Один
+        вызов вместо нескольких get_object_elements + get_bsl_modules.
+
+        ПРИМЕР: inspect_metadata_object(object_ref="Справочник.Колледжи")
 
         Args:
-            object_ref: object name (full/short/source_key).
-            detail: list cap (brief/standard/extended).
-            sections: comma-separated sections (empty = all).
+            object_ref: имя объекта (полное/короткое/англ.).
+            detail: cap списков (brief/standard/extended).
+            sections: секции через запятую (пусто = все).
         """
         obj = _resolve_object(object_ref)
         if obj is None:
@@ -771,15 +846,20 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                               within_object: str = "", limit: int = 20) -> str:
         """Find objects by description or by a child element name.
 
-        USE: "which object has a field/attribute/form named X" (search_by=
-        "attribute"/"form"/"tabular_part"/...) or "find the object whose purpose
-        is Y" (search_by="description"). This is the "where is field X" tool.
+        ЧТО ДЕЛАЕТ: ищет объекты по назначению (search_by="description") или по
+        имени дочернего элемента («у какого объекта есть реквизит/форма X»).
+
+        КОГДА ВЫЗЫВАТЬ: это инструмент «где поле X». Напр. «у какого документа
+        есть реквизит "ИНН"».
+
+        ПРИМЕР: find_metadata_objects(search_by="attribute", search_text="ИНН")
 
         Args:
-            search_by: description or a child element type.
-            search_text: text to match.
-            within_object: restrict to one object.
-            limit: max results.
+            search_by: description или тип дочернего элемента (attribute/form/
+                       tabular_part/resource/dimension/command/layout).
+            search_text: текст для совпадения.
+            within_object: ограничить одним объектом.
+            limit: максимум результатов.
         """
         if search_by == "description":
             hits = []
@@ -816,15 +896,20 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                                limit: int = 50) -> str:
         """Find child elements across the whole project with owner context.
 
-        USE: "across all objects, which have an attribute/tabular-section/form
-        named X". Returns each match with its owning object.
+        ЧТО ДЕЛАЕТ: ищет дочерние элементы по всему проекту — «в каких объектах
+        есть реквизит/форма с таким именем». Каждое совпадение с владельцем.
+
+        КОГДА ВЫЗЫВАТЬ: «по всем объектам, у кого есть поле X».
+
+        ПРИМЕР: find_metadata_elements(element_type="tabular_section",
+                                       element_name="Файлы")
 
         Args:
-            element_type: element type to match.
-            element_name: name pattern.
-            owner_object: restrict to one owning object.
-            mode: matching mode (exact/starts_with/contains).
-            limit: max results.
+            element_type: тип элемента (attribute/tabular_section/resource/...).
+            element_name: паттерн имени.
+            owner_object: ограничить одним объектом-владельцем.
+            mode: exact | starts_with | contains.
+            limit: максимум результатов.
         """
         elems = app.graph.elements_matching(
             elem_type=element_type, name_pattern=element_name or None,
@@ -840,12 +925,16 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
     def find_metadata_usages(target_ref: str, mode: str = "objects") -> str:
         """Who uses an object (references / modules).
 
-        USE: impact analysis before changing an object — "who links to this
-        object, which modules use it".
+        ЧТО ДЕЛАЕТ: показывает, кто ссылается на объект и какие модули его
+        используют.
+
+        КОГДА ВЫЗЫВАТЬ: анализ влияния перед изменением объекта — «кто связан».
+
+        ПРИМЕР: find_metadata_usages(target_ref="Справочник.Колледжи")
 
         Args:
-            target_ref: object name (full/short/source_key).
-            mode: objects (references + modules). register_movements not available.
+            target_ref: имя объекта (полное/короткое/англ.).
+            mode: objects (ссылки + модули). register_movements недоступно.
         """
         obj = _resolve_object(target_ref)
         if obj is None:
@@ -868,15 +957,21 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                         routine_name: str = "") -> str:
         """Modules of an owner and their routines.
 
-        USE mode="modules_of_owner" to list all modules (object/manager/forms)
-        of one object. Use mode="module_routines" to list routines inside a
-        given module. This is how you discover routine names before get_symbol.
+        ЧТО ДЕЛАЕТ: mode="modules_of_owner" — список модулей объекта (модуль
+        объекта, менеджера, форм). mode="module_routines" — процедуры внутри
+        одного модуля.
+
+        КОГДА ВЫЗЫВАТЬ: чтобы узнать имена процедур перед get_symbol. Это
+        первый шаг «какие процедуры есть у объекта/модуля».
+
+        ПРИМЕР: get_bsl_modules(mode="modules_of_owner",
+                                owner_ref="Справочник.Абитуриенты")
 
         Args:
             mode: modules_of_owner / module_routines / common_module_routines.
-            owner_ref: object/owner name.
-            module_ref: module name or id.
-            routine_name: routine name filter.
+            owner_ref: имя объекта/владельца.
+            module_ref: имя модуля или id.
+            routine_name: фильтр по имени процедуры.
         """
         if mode in ("modules_of_owner", "modules_by_owner_name"):
             obj = _resolve_object(owner_ref)
@@ -911,16 +1006,20 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                             limit: int = 50) -> str:
         """Search BSL routines by name, signature or export status.
 
-        USE: to find a specific procedure/function by its name (mode="name"),
-        by parameter list (mode="signature"), or all exported routines
-        (mode="exported"). For a vague "what does X do" use search_bsl_code.
+        ЧТО ДЕЛАЕТ: ищет процедуры/функции по имени (mode="name"), по списку
+        параметров (mode="signature") или все экспортные (mode="exported").
+
+        КОГДА ВЫЗЫВАТЬ: когда нужно найти конкретную процедуру по имени. Для
+        расплывчатого «что делает X» — search_bsl_code.
+
+        ПРИМЕР: search_bsl_routines(name="ПриЗаписи", object_name="Справочник.Абитуриенты")
 
         Args:
-            name: name pattern (mode=name) or signature substring (mode=signature).
+            name: паттерн имени (mode=name) или подстрока сигнатуры (mode=signature).
             mode: name | exported | signature.
-            object_name: owner object filter.
-            exported_only: keep only Экспорт routines.
-            limit: max results.
+            object_name: фильтр по объекту-владельцу.
+            exported_only: только процедуры с Экспорт.
+            limit: максимум результатов.
         """
         if mode == "unused":
             return "mode=unused is not available in the index."
@@ -948,15 +1047,20 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                              body_offset: int = 0, body_limit: int = 4000) -> str:
         """Body and metadata of a routine, with pagination.
 
-        USE: to read the code of a specific routine you found earlier. Use
-        body_offset/body_limit to page through long bodies instead of dumping
-        everything at once.
+        ЧТО ДЕЛАЕТ: возвращает полное тело процедуры/функции + метаданные
+        (модуль, строка, видимость). body_offset/body_limit — постранично.
+
+        КОГДА ВЫЗЫВАТЬ: прочитать код конкретной процедуры, найденной ранее.
+        Длинные тела читай страницами, а не целиком.
+
+        ПРИМЕР: get_bsl_routine_body(routine_ref="ПриЗаписи",
+                                     owner_ref="Справочник.Абитуриенты")
 
         Args:
-            routine_ref: routine name.
-            owner_ref: optional owner object filter.
-            body_offset: character offset into the body.
-            body_limit: max characters to return.
+            routine_ref: имя процедуры.
+            owner_ref: необязательный фильтр по объекту-владельцу.
+            body_offset: смещение в теле (символы).
+            body_limit: максимум символов тела.
         """
         syms = app.graph.symbols_by_name(routine_ref)
         if owner_ref:
@@ -984,15 +1088,19 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
                            depth: int = 2, owner_ref: str = "") -> str:
         """Call graph from a routine.
 
-        USE mode="callees" to see what it calls, mode="callers" who calls it,
-        mode="subtree" for a multi-level traversal (set depth). Supersedes
-        get_callers/get_callees for anything beyond one hop.
+        ЧТО ДЕЛАЕТ: mode="callees" — что вызывает; mode="callers" — кто
+        вызывает; mode="subtree" — многоуровневый обход (глубина depth).
+
+        КОГДА ВЫЗЫВАТЬ: проследить цепочку вызовов. Заменяет get_callers/
+        get_callees для обхода глубже одного шага.
+
+        ПРИМЕР: get_bsl_call_graph(routine_ref="ПриЗаписи", mode="subtree", depth=3)
 
         Args:
-            routine_ref: routine name.
+            routine_ref: имя процедуры.
             mode: callees | callers | subtree.
-            depth: traversal depth (mode=subtree).
-            owner_ref: optional owner object filter.
+            depth: глубина обхода (для mode=subtree).
+            owner_ref: необязательный фильтр по объекту-владельцу.
         """
         syms = app.graph.symbols_by_name(routine_ref)
         if owner_ref:
