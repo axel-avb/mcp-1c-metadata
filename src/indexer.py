@@ -422,6 +422,53 @@ def _filter_object(
     return nodes2, edges2, hashes2, embed_items2, checks2
 
 
+PAYLOAD_INDEX_FIELDS = ("kind", "object")
+
+
+def ensure_qdrant_payload_indexes(cfg: AppConfig, *, log_fn=log.info) -> list[str]:
+    """Idempotently ensure keyword payload indexes for fields used in search filters.
+
+    Qdrant filters search by payload (`kind`, `object`); without a payload index it
+    brute-scans the whole collection (search_config/search_bsl_code time out). This
+    creates only the missing ones and prints progress. Never fatal: if Qdrant is
+    temporarily unreachable it logs and returns [].
+    """
+    import httpx
+
+    base = cfg.qdrant_url.rstrip("/")
+    col = cfg.qdrant_collection
+    try:
+        r = httpx.get(f"{base}/collections/{col}", timeout=15)
+        if r.status_code != 200:
+            log_fn(f"Qdrant collection {col} not ready (HTTP {r.status_code}); skipping payload indexes")
+            return []
+        have = set((r.json().get("result", {}).get("payload_schema") or {}).keys())
+    except (httpx.HTTPError, ValueError) as e:
+        log_fn(f"cannot read Qdrant collection {col} ({e}); skipping payload indexes")
+        return []
+
+    created: list[str] = []
+    for field in PAYLOAD_INDEX_FIELDS:
+        if field in have:
+            log_fn(f"payload index {field:<6} already present on {col}")
+            continue
+        log_fn(f"creating payload index {field:<6} on {col} ...")
+        try:
+            pr = httpx.put(
+                f"{base}/collections/{col}/index",
+                json={"field_name": field, "field_schema": "keyword"},
+                timeout=60,
+            )
+            if pr.status_code == 200:
+                created.append(field)
+                log_fn(f"  created payload index {field} (acknowledged)")
+            else:
+                log_fn(f"  FAILED to create {field}: HTTP {pr.status_code} {pr.text[:200]}")
+        except httpx.HTTPError as e:
+            log_fn(f"  FAILED to create {field}: {e}")
+    return created
+
+
 def ensure_collection(client, cfg: AppConfig) -> None:
     from qdrant_client import models
 
@@ -432,6 +479,8 @@ def ensure_collection(client, cfg: AppConfig) -> None:
             vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE),
         )
         log.info("created Qdrant collection %s (dim=%d)", cfg.qdrant_collection, dim)
+
+    ensure_qdrant_payload_indexes(cfg)
 
 
 def _payload_for(cfg: AppConfig, n: dict) -> dict | None:
@@ -595,7 +644,10 @@ def run_index(cfg: AppConfig, full: bool = False, no_vectors: bool = False,
         if changed:
             import time
             embedder = Embedder(cfg.embedder)
-            batch = 64
+            # one embed call + one upsert per chunk; env batch_size=4 makes
+            # 50k tiny round-trips. 128x2000-char texts ~10s (client timeout 120).
+            batch = max(embedder.cfg.batch_size, 128)
+            embedder.cfg.batch_size = batch
             total = len(changed)
             done = 0
             t0 = time.monotonic()
@@ -634,6 +686,15 @@ def run_index(cfg: AppConfig, full: bool = False, no_vectors: bool = False,
 
     if report_path.is_file():
         graph.set_meta("config_checksum", _file_checksum(report_path))
+
+    if object_filter is None and kind_filter is None:
+        cached_stats: dict[str, int] = {}
+        for node in nodes:
+            cached_stats[node["kind"]] = cached_stats.get(node["kind"], 0) + 1
+        for edge in edges:
+            key = f"edge:{edge['kind']}"
+            cached_stats[key] = cached_stats.get(key, 0) + 1
+        graph.set_stats(cached_stats)
 
     graph.close()
     return stats

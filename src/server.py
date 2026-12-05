@@ -53,6 +53,13 @@ class App:
         self.graph = GraphStore(cfg.graph_db_path)
         self.embedder = Embedder(cfg.embedder)
         self.reranker = Reranker(cfg.reranker)
+        # Qdrant + payload-index init: create the search-filter payload indexes if
+        # missing (kind/object). Progress to stdout; never blocks server startup.
+        try:
+            from .indexer import ensure_qdrant_payload_indexes
+            ensure_qdrant_payload_indexes(cfg, log_fn=lambda *a, **k: print(*a))
+        except Exception as e:  # noqa: BLE001 — Qdrant outage must not stop the server
+            print(f"[init] payload-index ensure skipped: {e}")
 
 
 class _ReindexState:
@@ -262,24 +269,46 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
             if not client.collection_exists(cfg.qdrant_collection):
                 return "Vector index is empty. Run the indexer first (python -m src.indexer)."
 
-            must = [models.FieldCondition(key="kind", match=models.MatchValue(value=kind))] if kind else []
-            res = client.query_points(
-                collection_name=cfg.qdrant_collection,
-                query=qv,
-                limit=candidates,
-                query_filter=models.Filter(must=must) if must else None,
-                with_payload=True,
-            )
-            hits = [p for p in res.points if p.payload]
+            body = {"vector": qv, "limit": candidates, "with_payload": True}
+            if kind:
+                body["filter"] = {"must": [{"key": "kind", "match": {"value": kind}}]}
+            import httpx as _hx
+            import types as _t
+            try:
+                _r = _hx.post(
+                    cfg.qdrant_url.rstrip("/") + f"/collections/{cfg.qdrant_collection}/points/search",
+                    json=body,
+                    timeout=30,
+                )
+                _r.raise_for_status()
+                _pts = _r.json().get("result", [])
+            except _hx.HTTPError as _e:
+                return f"Vector search failed/timed out ({_e}); retry."
+            hits = [_t.SimpleNamespace(payload=p["payload"]) for p in _pts if p.get("payload")]
             if not hits:
                 return "No results."
 
-            docs = [
-                f"{h.payload.get('kind', '')} {h.payload.get('name', '')}"
-                + (f" — {h.payload['object']}" if h.payload.get("object") else "")
-                + (f"\n{h.payload['comment']}" if h.payload.get("comment") else "")
-                for h in hits
-            ]
+            body_by_id: dict[str, str] = {}
+            ids_needed = [h.payload.get("node_id") for h in hits if h.payload.get("node_id")]
+            if ids_needed:
+                for nid, nd in app.graph.nodes_by_ids(ids_needed).items():
+                    body = (nd.get("props") or {}).get("body") or ""
+                    if body:
+                        body_by_id[nid] = body
+
+            def _doc(h) -> str:
+                p = h.payload
+                s = f"{p.get('kind', '')} {p.get('name', '')}"
+                if p.get("object"):
+                    s += f" — {p['object']}"
+                if p.get("comment"):
+                    s += f"\n{p['comment']}"
+                body = body_by_id.get(p.get("node_id"), "")
+                if body:
+                    s += "\n" + body[:1200]
+                return s
+
+            docs = [_doc(h) for h in hits]
             ranked = app.reranker.rerank(query, docs, top_n=top_k)
 
             out: list[str] = []
@@ -457,7 +486,8 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
 
     @mcp.tool
     def get_references(object_name: str,
-                       direction: Literal["in", "out", "both"] = "both") -> str:
+                       direction: Literal["in", "out", "both"] = "both",
+                       limit: int = 50) -> str:
         """Show which objects this object references, and which reference it.
 
         ЧТО ДЕЛАЕТ: показывает связи по типам данных между объектами — «на что
@@ -481,16 +511,23 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
         out: list[str] = [_fmt_node(obj), ""]
         if direction in ("in", "both"):
             refs_in = app.graph.references_to(obj["id"])
+            shown = refs_in[:limit] if limit else refs_in
             out.append(f"Ссылки НА этот объект ({len(refs_in)}):")
-            for r in refs_in:
+            for r in shown:
                 p = r.get("props") or {}
-                out.append(f"  • {r['name']} [{r.get('type', '')}] — {r.get('object_name', '?')}"
+                where = f" [{p['parent']}]" if p.get("parent") else ""
+                out.append(f"  • {r['name']} [{r.get('type', '')}]{where} — {r.get('object_name', '?')}"
                            + (f" ({p['data_type']})" if p.get("data_type") else ""))
+            if len(refs_in) > len(shown):
+                out.append(f"  … ещё {len(refs_in) - len(shown)} (увеличь limit)")
         if direction in ("out", "both"):
             refs_out = app.graph.references_from(obj["id"])
+            shown = refs_out[:limit] if limit else refs_out
             out.append(f"\nСсылки С этого объекта ({len(refs_out)}):")
-            for r in refs_out:
+            for r in shown:
                 out.append(f"  • {r['name']}")
+            if len(refs_out) > len(shown):
+                out.append(f"  … ещё {len(refs_out) - len(shown)} (увеличь limit)")
         return "\n".join(out)
 
     @mcp.tool
@@ -631,6 +668,7 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
     _SECTION_TYPES = {
         "attributes": {"attribute"},
         "tabular_parts": {"tabular_section"},
+        "tabular_sections": {"tabular_section"},
         "characteristics": {"characteristic", "characteristic_type"},
         "resources": {"resource"},
         "dimensions": {"dimension"},
@@ -726,6 +764,7 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
         if obj is None:
             return f"Object not found: {object_ref}"
         types = {t.strip() for t in element_type.split(",") if t.strip()}
+        types |= {t[:-1] for t in types if len(t) > 1 and t.endswith("s")}
         if container_ref:
             node = app.graph.element_by(obj["name"], container_ref)
             nodes = _children(app.graph, node["id"]) if node else []
@@ -922,7 +961,7 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
         )
 
     @mcp.tool
-    def find_metadata_usages(target_ref: str, mode: str = "objects") -> str:
+    def find_metadata_usages(target_ref: str, mode: str = "objects", limit: int = 50) -> str:
         """Who uses an object (references / modules).
 
         ЧТО ДЕЛАЕТ: показывает, кто ссылается на объект и какие модули его
@@ -942,11 +981,17 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
         refs = app.graph.references_to(obj["id"])
         mods = app.graph.modules_using(obj["id"])
         out = [f"Usages of {obj['name']}:", f"referenced by {len(refs)} element(s):"]
-        for r in refs[:50]:
-            out.append(f"  • {r['name']} [{r.get('type', '')}] — {r.get('object_name', '?')}")
+        for r in (refs[:limit] if limit else refs):
+            p = r.get("props") or {}
+            where = f" [{p['parent']}]" if p.get("parent") else ""
+            out.append(f"  • {r['name']} [{r.get('type', '')}]{where} — {r.get('object_name', '?')}")
+        if limit and len(refs) > limit:
+            out.append(f"  … ещё {len(refs) - limit} (увеличь limit)")
         out.append(f"used in {len(mods)} module(s):")
-        for m in mods[:50]:
+        for m in (mods[:limit] if limit else mods):
             out.append(f"  • {m['name']}")
+        if limit and len(mods) > limit:
+            out.append(f"  … ещё {len(mods) - limit} (увеличь limit)")
         return "\n".join(out)
 
     # ------------------------------------------------------- Tier A: BSL ---

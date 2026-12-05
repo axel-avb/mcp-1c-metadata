@@ -243,6 +243,19 @@ class GraphStore:
             row = cur.fetchone()
             return self._rows_to_dicts([row])[0] if row else None
 
+    def nodes_by_ids(self, node_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Batch fetch nodes by id (used to feed reranker the embedded body text)."""
+        out: dict[str, dict[str, Any]] = {}
+        ids = [i for i in node_ids if i]
+        for i in range(0, len(ids), self._SQLITE_PARAM_LIMIT):
+            chunk = ids[i : i + self._SQLITE_PARAM_LIMIT]
+            ph = ",".join("?" * len(chunk))
+            with self._lock:
+                cur = self.conn.execute(f"SELECT * FROM nodes WHERE id IN ({ph})", chunk)
+            for d in self._rows_to_dicts(cur.fetchall()):
+                out[d["id"]] = d
+        return out
+
     def element_by(self, object_name: str, name: str) -> dict[str, Any] | None:
         """Find a direct element (e.g. a tabular section) of an object by name."""
         with self._lock:
@@ -472,7 +485,7 @@ class GraphStore:
         """Elements that reference this object (data type refs)."""
         with self._lock:
             cur = self.conn.execute(
-                "SELECT n.* FROM nodes n JOIN edges e ON e.src = n.id "
+                "SELECT DISTINCT n.* FROM nodes n JOIN edges e ON e.src = n.id "
                 "WHERE e.dst = ? AND e.kind='REFERENCE' ORDER BY n.name",
                 (object_id,),
             )
@@ -502,6 +515,11 @@ class GraphStore:
     def stats(self) -> dict[str, int]:
         out: dict[str, int] = {}
         with self._lock:
+            cached = self.conn.execute(
+                "SELECT value FROM meta WHERE key = 'stats_cache'"
+            ).fetchone()
+            if cached:
+                return {k: int(v) for k, v in json.loads(cached[0]).items()}
             cur = self.conn.execute("SELECT kind, COUNT(*) c FROM nodes GROUP BY kind")
             for r in cur.fetchall():
                 out[r["kind"]] = r["c"]
@@ -509,6 +527,14 @@ class GraphStore:
             for r in cur.fetchall():
                 out[f"edge:{r['kind']}"] = r["c"]
         return out
+
+    def set_stats(self, stats: dict[str, int]) -> None:
+        with self._lock:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('stats_cache', ?)",
+                (json.dumps(stats),),
+            )
+            self.conn.commit()
 
     def get_meta(self, key: str) -> str | None:
         with self._lock:

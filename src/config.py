@@ -42,7 +42,7 @@ class RerankerConfig:
 @dataclass
 class SearchConfig:
     top_k: int = 5
-    candidate_multiplier: int = 4  # fetch top_k * multiplier candidates, then rerank
+    candidate_multiplier: int = 10  # fetch top_k * multiplier candidates, then rerank
 
 
 @dataclass
@@ -92,6 +92,7 @@ _ENV_MAP: dict[str, tuple[str, ...]] = {
     "ONEC_EMBEDDER_MODEL": ("embedder", "model"),
     "ONEC_EMBEDDER_DIMENSIONS": ("embedder", "dimensions"),
     "ONEC_EMBEDDER_BATCH_SIZE": ("embedder", "batch_size"),
+    "ONEC_EMBEDDER_MAX_TEXT_CHARS": ("embedder", "max_text_chars"),
     "ONEC_RERANKER_ENDPOINT": ("reranker", "endpoint"),
     "ONEC_RERANKER_API_KEY": ("reranker", "api_key"),
     "ONEC_RERANKER_MODEL": ("reranker", "model"),

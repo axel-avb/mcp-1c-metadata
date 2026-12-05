@@ -67,8 +67,11 @@ class Reranker:
         if self.cfg.model:
             payload["model"] = self.cfg.model
 
+        ep = self.cfg.endpoint.rstrip("/")
+        if not ep.endswith("/rerank"):
+            ep = ep + "/rerank"
         try:
-            r = self._get_client().post(self.cfg.endpoint.rstrip("/"), json=payload)
+            r = self._get_client().post(ep, json=payload)
             r.raise_for_status()
             data = r.json()
         except (httpx.HTTPError, ValueError) as e:
