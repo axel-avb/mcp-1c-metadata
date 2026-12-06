@@ -264,7 +264,7 @@ def build_server(cfg: AppConfig | None = None) -> FastMCP:
 
         from qdrant_client import QdrantClient, models
 
-        client = QdrantClient(url=cfg.qdrant_url, api_key=cfg.qdrant_api_key or None)
+        client = QdrantClient(url=cfg.qdrant_url, api_key=cfg.qdrant_api_key or None, timeout=30)
         try:
             if not client.collection_exists(cfg.qdrant_collection):
                 return "Vector index is empty. Run the indexer first (python -m src.indexer)."

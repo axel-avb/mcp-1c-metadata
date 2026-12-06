@@ -515,7 +515,7 @@ def _update_payloads_only(cfg: AppConfig, graph: GraphStore, nodes: list[dict]) 
     """
     from qdrant_client import QdrantClient, models
 
-    client = QdrantClient(url=cfg.qdrant_url, api_key=cfg.qdrant_api_key or None, timeout=60)
+    client = QdrantClient(url=cfg.qdrant_url, api_key=cfg.qdrant_api_key or None, timeout=900)
     try:
         if not client.collection_exists(cfg.qdrant_collection):
             return {"vectors_updated": 0, "vectors_deleted": 0,
@@ -630,7 +630,7 @@ def run_index(cfg: AppConfig, full: bool = False, no_vectors: bool = False,
              "vectors_updated": 0, "vectors_deleted": 0}
 
     if not no_vectors and (changed or dropped):
-        client = QdrantClient(url=cfg.qdrant_url, api_key=cfg.qdrant_api_key or None)
+        client = QdrantClient(url=cfg.qdrant_url, api_key=cfg.qdrant_api_key or None, timeout=900)
         ensure_collection(client, cfg)
 
         if dropped:
@@ -686,6 +686,15 @@ def run_index(cfg: AppConfig, full: bool = False, no_vectors: bool = False,
 
     if report_path.is_file():
         graph.set_meta("config_checksum", _file_checksum(report_path))
+
+    if object_filter is None and kind_filter is None:
+        cached_stats: dict[str, int] = {}
+        for node in nodes:
+            cached_stats[node["kind"]] = cached_stats.get(node["kind"], 0) + 1
+        for edge in edges:
+            key = f"edge:{edge['kind']}"
+            cached_stats[key] = cached_stats.get(key, 0) + 1
+        graph.set_stats(cached_stats)
 
     if object_filter is None and kind_filter is None:
         cached_stats: dict[str, int] = {}
