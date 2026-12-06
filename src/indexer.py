@@ -696,15 +696,6 @@ def run_index(cfg: AppConfig, full: bool = False, no_vectors: bool = False,
             cached_stats[key] = cached_stats.get(key, 0) + 1
         graph.set_stats(cached_stats)
 
-    if object_filter is None and kind_filter is None:
-        cached_stats: dict[str, int] = {}
-        for node in nodes:
-            cached_stats[node["kind"]] = cached_stats.get(node["kind"], 0) + 1
-        for edge in edges:
-            key = f"edge:{edge['kind']}"
-            cached_stats[key] = cached_stats.get(key, 0) + 1
-        graph.set_stats(cached_stats)
-
     graph.close()
     return stats
 
