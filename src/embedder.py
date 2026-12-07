@@ -23,22 +23,51 @@ class EmbedderError(RuntimeError):
 class Embedder:
     def __init__(self, cfg: EmbedderConfig, timeout: float = 120.0):
         self.cfg = cfg
+        # 0077-mcp-patch: honour per-config timeout/retries (env-overridable); fall
+        # back to the constructor arg only if the config lacks the new fields.
+        self.timeout = float(getattr(cfg, "timeout", timeout) or timeout)
+        self.max_retries = int(getattr(cfg, "max_retries", 3) or 3)
         self.client = httpx.Client(
             base_url=cfg.base_url.rstrip("/"),
             headers={"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {},
-            timeout=timeout,
+            timeout=self.timeout,
         )
 
     def _post(self, payload: dict) -> dict:
-        try:
-            r = self.client.post("/embeddings", json=payload)
-        except httpx.HTTPError as e:
-            raise EmbedderError(f"network error calling embedder: {e}") from e
-        if r.status_code != 200:
-            raise EmbedderError(
-                f"embedder returned HTTP {r.status_code}: {r.text[:500]}"
-            )
-        return r.json()
+        # 0077-mcp-patch: retry with exponential backoff on timeouts/transport
+        # errors and 5xx so a slow/loaded embedder never aborts the indexing run.
+        # Only after max_retries do we surface EmbedderError.
+        import time
+
+        last_err: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                r = self.client.post("/embeddings", json=payload)
+            except (httpx.TimeoutException, httpx.TransportError) as e:
+                last_err = e
+                if attempt < self.max_retries:
+                    delay = min(60.0, 2.0 * (2 ** attempt))
+                    log.warning(
+                        "embedder timeout/transport error (attempt %d/%d), retrying in %.1fs: %s",
+                        attempt + 1, self.max_retries + 1, delay, e,
+                    )
+                    time.sleep(delay)
+                    continue
+                raise EmbedderError(f"network error calling embedder after {self.max_retries + 1} tries: {e}") from e
+            if r.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
+                delay = min(60.0, 2.0 * (2 ** attempt))
+                log.warning(
+                    "embedder HTTP %d (attempt %d/%d), retrying in %.1fs",
+                    r.status_code, attempt + 1, self.max_retries + 1, delay,
+                )
+                time.sleep(delay)
+                continue
+            if r.status_code != 200:
+                raise EmbedderError(
+                    f"embedder returned HTTP {r.status_code}: {r.text[:500]}"
+                )
+            return r.json()
+        raise EmbedderError(f"embedder retries exhausted: {last_err}")
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed a batch of texts. Returns vectors in the same order."""

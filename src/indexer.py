@@ -27,7 +27,7 @@ from .config_parser import (
     stable_id,
 )
 from .report_parser import parse_report
-from .embedder import Embedder
+from .embedder import Embedder, EmbedderError
 from .graph import GraphStore
 from .xml_manifest import parse_dumpinfo, source_key_for
 from .xml_config import parse_configuration
@@ -644,16 +644,33 @@ def run_index(cfg: AppConfig, full: bool = False, no_vectors: bool = False,
         if changed:
             import time
             embedder = Embedder(cfg.embedder)
-            # one embed call + one upsert per chunk; env batch_size=4 makes
-            # 50k tiny round-trips. 128x2000-char texts ~10s (client timeout 120).
-            batch = max(embedder.cfg.batch_size, 128)
+            # 0077-mcp-patch: do NOT force batch=128. The slow shared embedder
+            # cannot finish 128x2000-char texts within the client timeout, which
+            # crashed the whole run (crash-loop). Use the configured (env
+            # ONEC_EMBEDDER_BATCH_SIZE) batch — small POSTs, retried by the
+            # embedder client — so indexing always completes (even if it takes
+            # hours). Cap to a sane ceiling in case the env is set too high.
+            batch = max(1, min(embedder.cfg.batch_size or 20, 32))
             embedder.cfg.batch_size = batch
             total = len(changed)
             done = 0
+            failed = 0
             t0 = time.monotonic()
             for i in range(0, total, batch):
                 chunk = changed[i : i + batch]
-                vectors = embedder.embed_batched([it.text for it in chunk])
+                try:
+                    vectors = embedder.embed_batched([it.text for it in chunk])
+                except EmbedderError as e:
+                    # A chunk still failed after all retries: do NOT abort the
+                    # run. Leave these node hashes unset so the next autostart
+                    # (incremental) re-embeds them; keep serving.
+                    failed += len(chunk)
+                    log.error(
+                        "embed chunk at offset %d failed after retries, will retry "
+                        "next run (not marking hashes): %s", i, e,
+                    )
+                    stats["vectors_failed"] = failed
+                    continue
                 points = [
                     models.PointStruct(id=it.node_id, vector=v, payload=it.payload)
                     for it, v in zip(chunk, vectors)
@@ -673,6 +690,8 @@ def run_index(cfg: AppConfig, full: bool = False, no_vectors: bool = False,
                 bar = "█" * filled + "░" * (bar_len - filled)
                 print(f"\r  [{bar}] {pct:3d}%  {done}/{total}  {vps:.1f} vec/s  ETA {eta:.0f}s", end="", flush=True)
             print()
+            if failed:
+                log.warning("embedded %d/%d, %d deferred to next run", done, total, failed)
             embedder.close()
         client.close()
 
@@ -692,7 +711,10 @@ def run_index(cfg: AppConfig, full: bool = False, no_vectors: bool = False,
         for node in nodes:
             cached_stats[node["kind"]] = cached_stats.get(node["kind"], 0) + 1
         for edge in edges:
-            key = f"edge:{edge['kind']}"
+            # 0077-mcp-patch: edges are (src, dst, kind) TUPLES, not dicts —
+            # `edge['kind']` raised TypeError and crashed every unfiltered run.
+            kind = edge[2] if isinstance(edge, (tuple, list)) else edge["kind"]
+            key = f"edge:{kind}"
             cached_stats[key] = cached_stats.get(key, 0) + 1
         graph.set_stats(cached_stats)
 

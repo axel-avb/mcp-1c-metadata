@@ -28,6 +28,13 @@ class EmbedderConfig:
     dimensions: int = 1024
     batch_size: int = 32
     max_text_chars: int = 8000
+    # 0077-mcp-patch: per-request read timeout (s) and retry policy for the
+    # embedder. Slow shared embedding hosts (e.g. jina-1.5b on a loaded box)
+    # need a generous timeout + backoff retries so a single /embeddings call
+    # never crashes the whole indexing run. Env: ONEC_EMBEDDER_TIMEOUT_S,
+    # ONEC_EMBEDDER_MAX_RETRIES.
+    timeout: float = 300.0
+    max_retries: int = 8
 
 
 @dataclass
@@ -93,6 +100,8 @@ _ENV_MAP: dict[str, tuple[str, ...]] = {
     "ONEC_EMBEDDER_DIMENSIONS": ("embedder", "dimensions"),
     "ONEC_EMBEDDER_BATCH_SIZE": ("embedder", "batch_size"),
     "ONEC_EMBEDDER_MAX_TEXT_CHARS": ("embedder", "max_text_chars"),
+    "ONEC_EMBEDDER_TIMEOUT_S": ("embedder", "timeout"),
+    "ONEC_EMBEDDER_MAX_RETRIES": ("embedder", "max_retries"),
     "ONEC_RERANKER_ENDPOINT": ("reranker", "endpoint"),
     "ONEC_RERANKER_API_KEY": ("reranker", "api_key"),
     "ONEC_RERANKER_MODEL": ("reranker", "model"),
